@@ -8,41 +8,17 @@
  * separate data-sources section anymore.
  */
 
-import { useEffect, useRef, useState } from "react";
-import {
-  ChevronDown,
-  FileSpreadsheet,
-  Play,
-  Plus,
-  RefreshCw,
-  SlidersHorizontal,
-  UploadCloud,
-  X,
-} from "lucide-react";
-import { notifyStatusDialog } from "@/components/global-status-dialog-host";
+import { MODEL_TYPES, type ModelType, type ModelVersionSummary, type PredictDataSource } from "@moby/types";
+import { useEffect, useState } from "react";
+import { ChevronDown, Play, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { Select } from "@/components/select";
 import { SectionCard } from "@/components/ui";
-import { uploadPredictDataFile, type PredictDataSource } from "@/lib/api";
-import {
-  createPredictionRun,
-  fetchModelVersions,
-  fetchPredictSuggestedCutoff,
-  type ModelVersionSummary,
-} from "@/lib/ml-api";
-import { getDisplayError, getImportErrorMessage } from "@/lib/ui-error";
-import {
-  defaultRunName,
-  formatDate,
-  formatRelative,
-  getCleanCounts,
-  todayISO,
-} from "./runs-utils";
-
-const MODEL_TYPES = ["churn", "clv", "credit"] as const;
-type ModelType = (typeof MODEL_TYPES)[number];
-
-const fieldCls =
-  "mt-1.5 h-11 w-full rounded-2xl border border-gray-200 bg-white px-3.5 text-[13px] text-[color:var(--ink-2)] shadow-[var(--shadow-1)] outline-none transition-colors focus:border-[color:var(--moby-500)] disabled:opacity-50";
+import { createPredictionRun, fetchModelVersions, fetchPredictSuggestedCutoff } from "@/lib/ml-api";
+import { getDisplayError } from "@/lib/ui-error";
+import { formatCount, formatDate } from "@/lib/format";
+import { useAsync } from "@/lib/use-async";
+import { PredictImportForm } from "./predict-import-form";
+import { defaultRunName, FIELD_CLASS, formatRelative, getCleanCounts, todayISO } from "./runs-utils";
 
 export function CreateRunPanel({
   sources,
@@ -65,58 +41,39 @@ export function CreateRunPanel({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Per-run model selection. "" = use the production champion for that type.
-  const [versionsByType, setVersionsByType] = useState<Record<ModelType, ModelVersionSummary[]>>({
-    churn: [],
-    clv: [],
-    credit: [],
-  });
   const [overrides, setOverrides] = useState<Record<ModelType, string>>({
     churn: "",
     clv: "",
     credit: "",
   });
 
-  useEffect(() => {
-    let alive = true;
-    Promise.all(MODEL_TYPES.map((t) => fetchModelVersions(t).catch(() => [])))
-      .then(([churn, clv, credit]) => {
-        if (alive) setVersionsByType({ churn, clv, credit });
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
+  // A model type whose versions fail to load just offers no overrides.
+  const versions = useAsync(
+    () => Promise.all(MODEL_TYPES.map((t) => fetchModelVersions(t).catch((): ModelVersionSummary[] => []))),
+    []
+  );
+  const [churnVersions, clvVersions, creditVersions] = versions.data ?? [[], [], []];
+  const versionsByType: Record<ModelType, ModelVersionSummary[]> = {
+    churn: churnVersions,
+    clv: clvVersions,
+    credit: creditVersions,
+  };
 
   useEffect(() => {
     if (sourceId && readySources.some((s) => s.id === sourceId)) return;
     setSourceId(readySources[0]?.id ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readySources.map((s) => s.id).join(",")]);
 
   const selected = readySources.find((s) => s.id === sourceId) ?? null;
   useEffect(() => {
     if (nameTouched) return;
     setName(selected ? defaultRunName(selected.name) : "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, nameTouched]);
 
-  useEffect(() => {
-    setCutoff("");
-    if (!selected) return;
-    let alive = true;
-    fetchPredictSuggestedCutoff(selected.id)
-      .then(({ suggested_cutoff }) => {
-        if (alive) setCutoff(suggested_cutoff);
-      })
-      .catch(() => {
-        // Keep the local fallback when no suggestion is available.
-      });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id]);
+  // The cutoff field starts from the source's suggestion (empty while it loads or when there is
+  // none) and stays editable; a newly selected source resets it.
+  const suggested = useAsync(() => fetchPredictSuggestedCutoff(selected!.id), [selected?.id], Boolean(selected)).data;
+  useEffect(() => setCutoff(suggested?.suggested_cutoff ?? ""), [suggested]);
 
   const canCreate = Boolean(sourceId && name.trim() && cutoff && !creating);
 
@@ -139,7 +96,7 @@ export function CreateRunPanel({
       setName(selected ? defaultRunName(selected.name) : "");
       await onRefresh();
     } catch (e) {
-      setError(getDisplayError(e, "สร้าง prediction run ไม่สำเร็จ") ?? "สร้าง prediction run ไม่สำเร็จ");
+      setError(getDisplayError(e, "สร้างรอบทำนายไม่สำเร็จ"));
     } finally {
       setCreating(false);
     }
@@ -149,15 +106,15 @@ export function CreateRunPanel({
 
   return (
     <SectionCard
-      eyebrow="Prediction runs"
-      title="สร้าง prediction run"
+      eyebrow="รอบทำนาย"
+      title="สร้างรอบทำนาย"
       hint="เลือกข้อมูล ตั้งชื่อ แล้วกดรัน — ระบบจัดการ cutoff และรัน lifecycle / churn / CLV / credit ให้ทุกลูกค้า"
       right={
         <button
           type="button"
           onClick={() => void create()}
           disabled={!canCreate}
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[color:var(--moby-600)] px-4 text-[13px] font-semibold text-white shadow-[0_16px_34px_rgba(0,107,255,0.14)] hover:bg-[color:var(--moby-800)] disabled:opacity-50 sm:w-auto sm:min-w-[140px]"
+          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-card bg-accent px-4 text-small font-semibold text-white shadow-[0_16px_34px_rgba(0,107,255,0.14)] hover:bg-accent-ink disabled:opacity-50 sm:w-auto sm:min-w-[140px]"
         >
           {creating ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
           {creating ? "กำลังรัน…" : "รัน"}
@@ -166,7 +123,7 @@ export function CreateRunPanel({
     >
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <div>
-          <span className="type-label">แหล่งข้อมูล</span>
+          <span className="text-small text-muted">แหล่งข้อมูล</span>
           <div className="mt-1.5 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
             <Select
               value={sourceId}
@@ -175,7 +132,7 @@ export function CreateRunPanel({
               size="lg"
               className="min-w-0 flex-1"
               placeholder="ยังไม่มี source ที่ ready"
-              aria-label="Predict data source"
+              aria-label="ข้อมูลสำหรับทำนาย"
               options={readySources.map((s) => ({
                 value: s.id,
                 label: s.client_label ? `${s.name} · ${s.client_label}` : s.name,
@@ -184,15 +141,15 @@ export function CreateRunPanel({
             <button
               type="button"
               onClick={() => setShowImport((v) => !v)}
-              className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-gray-200 bg-white px-3.5 text-[12.5px] font-semibold text-[color:var(--moby-600)] shadow-[var(--shadow-1)] hover:bg-gray-50 sm:justify-start"
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-card border border-border bg-surface px-3.5 text-small font-semibold text-accent shadow-[var(--shadow-1)] hover:bg-raised sm:justify-start"
             >
               <Plus size={14} />
-              import ใหม่
+              นำเข้าใหม่
             </button>
           </div>
           {selected && (
-            <p className="mt-2 text-[12px] text-[color:var(--ink-5)]">
-              {counts ? `${counts.customers.toLocaleString()} ลูกค้า · ` : ""}
+            <p className="mt-2 text-micro text-faint">
+              {counts ? `${formatCount(counts.customers)} ลูกค้า · ` : ""}
               นำเข้า {formatRelative(selected.imported_at)}
               {selected.created_by_name ? ` โดย ${selected.created_by_name}` : ""}
               {cutoff ? ` · ทำนาย ณ ${formatDate(cutoff)} (อัตโนมัติ)` : ""}
@@ -201,22 +158,22 @@ export function CreateRunPanel({
         </div>
 
         <label className="block">
-          <span className="type-label">ชื่อ run</span>
+          <span className="text-small text-muted">ชื่อรอบทำนาย</span>
           <input
             value={name}
             onChange={(e) => {
               setName(e.target.value);
               setNameTouched(true);
             }}
-            placeholder="ชื่อ run"
+            placeholder="ชื่อรอบทำนาย"
             disabled={creating || readySources.length === 0}
-            className={fieldCls}
+            className={FIELD_CLASS}
           />
         </label>
       </div>
 
       {showImport && (
-        <InlineImportForm
+        <PredictImportForm
           onClose={() => setShowImport(false)}
           onImported={async () => {
             await onRefresh();
@@ -225,11 +182,11 @@ export function CreateRunPanel({
         />
       )}
 
-      <div className="mt-4 border-t border-gray-100 pt-4">
+      <div className="mt-4 border-t border-rule pt-4">
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
-          className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[color:var(--ink-3)] hover:text-[color:var(--moby-600)]"
+          className="inline-flex items-center gap-2 text-small font-medium text-text hover:text-accent"
         >
           <ChevronDown
             size={14}
@@ -241,14 +198,14 @@ export function CreateRunPanel({
         {showAdvanced && (
           <div className="mt-3 space-y-4">
             <div>
-              <span className="type-label">เลือกโมเดลต่อ run</span>
-              <p className="mt-1 mb-2 text-[12px] leading-5 text-[color:var(--ink-4)]">
+              <span className="text-small text-muted">เลือกโมเดลต่อ run</span>
+              <p className="mt-1 mb-2 text-micro leading-5 text-muted">
                 ปล่อยเป็น &quot;Production (ปัจจุบัน)&quot; เพื่อใช้ champion — หรือเลือกเวอร์ชันเจาะจงสำหรับ run นี้
               </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {MODEL_TYPES.map((modelType) => (
                   <label key={modelType} className="block">
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[color:var(--ink-5)]">
+                    <span className="text-micro font-semibold text-faint">
                       {modelType}
                     </span>
                     <Select
@@ -277,133 +234,10 @@ export function CreateRunPanel({
       </div>
 
       {error && (
-        <div className="mt-4 rounded-2xl border border-[color:var(--danger)] bg-[color:var(--danger-bg)] px-4 py-3 text-[13px] text-[color:var(--danger)]">
+        <div className="mt-4 rounded-card border border-negative bg-[var(--pill-negative-bg)] px-4 py-3 text-small text-negative">
           {error}
         </div>
       )}
     </SectionCard>
-  );
-}
-
-function InlineImportForm({
-  onClose,
-  onImported,
-}: {
-  onClose: () => void;
-  onImported: () => Promise<void>;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [name, setName] = useState("");
-  const [clientLabel, setClientLabel] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const doImport = async () => {
-    if (!file || busy) return;
-    const datasetName = name.trim() || file.name.replace(/\.xlsx$/i, "");
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await uploadPredictDataFile(file, datasetName, clientLabel.trim() || undefined);
-      await onImported();
-      // The import auto-creates + triggers a prediction run — surface it so the
-      // user knows the new run in the history table is already underway.
-      if (result.auto_prediction_run_id) {
-        notifyStatusDialog({
-          tone: "success",
-          title: "นำเข้าข้อมูลสำเร็จ",
-          message: `ระบบเริ่ม prediction run ให้อัตโนมัติแล้ว (Auto — ${datasetName}) — ติดตามสถานะได้จากตาราง run ด้านล่าง`,
-        });
-      }
-    } catch (e) {
-      setError(getImportErrorMessage(e, "นำเข้าข้อมูลไม่สำเร็จ"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mt-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-[var(--shadow-1)]">
-      <div className="flex items-center justify-between">
-        <span className="type-label">นำเข้า predict data ใหม่ (.xlsx 8 sheets)</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[color:var(--ink-5)] hover:bg-gray-50"
-          aria-label="ปิด"
-        >
-          <X size={14} />
-        </button>
-      </div>
-
-      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.9fr)_auto] sm:items-end">
-        <div>
-          <span className="type-label">ไฟล์ Excel</span>
-          <div className="mt-1.5 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              disabled={busy}
-              className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-2xl border border-gray-200 bg-white px-3.5 text-[12.5px] font-semibold text-[color:var(--moby-600)] shadow-[var(--shadow-1)] hover:bg-gray-50 disabled:opacity-40"
-            >
-              <FileSpreadsheet size={14} />
-              เลือกไฟล์
-            </button>
-            <span className="min-w-0 truncate text-[12px] text-[color:var(--ink-4)]" title={file?.name}>
-              {file ? file.name : "ยังไม่ได้เลือก"}
-            </span>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx"
-              className="hidden"
-              onChange={(e) => {
-                setFile(e.target.files?.[0] ?? null);
-                setError(null);
-              }}
-            />
-          </div>
-        </div>
-
-        <label className="block">
-          <span className="type-label">ชื่อ</span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={file ? file.name.replace(/\.xlsx$/i, "") : "เช่น Customers 2026-06"}
-            disabled={busy}
-            className={fieldCls}
-          />
-        </label>
-
-        <label className="block">
-          <span className="type-label">Client label</span>
-          <input
-            value={clientLabel}
-            onChange={(e) => setClientLabel(e.target.value)}
-            placeholder="optional"
-            disabled={busy}
-            className={fieldCls}
-          />
-        </label>
-
-        <button
-          type="button"
-          onClick={() => void doImport()}
-          disabled={busy || !file}
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[color:var(--moby-600)] px-4 text-[13px] font-semibold text-white shadow-[0_16px_34px_rgba(0,107,255,0.14)] hover:bg-[color:var(--moby-800)] disabled:opacity-50 sm:w-auto"
-        >
-          {busy ? <RefreshCw size={16} className="animate-spin" /> : <UploadCloud size={16} />}
-          {busy ? "กำลังนำเข้า…" : "Import"}
-        </button>
-      </div>
-
-      {error && (
-        <div className="mt-3 rounded-xl border border-[color:var(--danger)] bg-[color:var(--danger-bg)] px-3 py-2 text-[12px] text-[color:var(--danger)]">
-          {error}
-        </div>
-      )}
-    </div>
   );
 }

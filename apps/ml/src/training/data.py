@@ -8,6 +8,7 @@ schema shape in both flows.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -55,10 +56,15 @@ PREDICT_TABLES = CleanTableSet(
 
 
 def database_url() -> str:
+    """DATABASE_URL with the driver named explicitly.
+
+    SQLAlchemy 2.1 maps a bare postgresql:// URL to psycopg 3, but the image ships psycopg2,
+    and postgres:// (what Railway issues) is not accepted at all.
+    """
     url = os.getenv("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL environment variable is required.")
-    return url
+    return re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg2://", url)
 
 
 def load_train_clean(source_id: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -185,6 +191,11 @@ def _normalize_payments(payments: pd.DataFrame) -> pd.DataFrame:
 
 
 def _normalize_usage(usage: pd.DataFrame) -> pd.DataFrame:
+    # Deduplication guard: In 1Moby workbook, SMS_usage (OTP) is a 100% duplicate of SMS_usage (API).
+    # If both are present, drop the OTP duplicate rows so SMS usage is not doubled.
+    if (usage["channel"].str.lower() == "sms").any() and (usage["usage_source"].str.lower() == "otp").any():
+        is_sms_otp = (usage["channel"].str.lower() == "sms") & (usage["usage_source"].str.lower() == "otp")
+        usage = usage[~is_sms_otp].copy()
     usage = usage.copy()
     usage["acc_id"] = _to_nullable_int(usage["acc_id"])
     usage["year"] = _to_nullable_int(usage["year"])

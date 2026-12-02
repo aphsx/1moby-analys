@@ -2,7 +2,7 @@ services:
   db:
     # pgvector/pgvector:pg15 is the official Postgres 15 image with the `vector`
     # extension preinstalled (drop-in replacement for postgres:15-alpine).
-    # Required by AI Chat v2 RAG (ai_knowledge_chunks.embedding).
+    # Kept for the planned AI chat RAG; no table uses `vector` yet.
     image: pgvector/pgvector:pg15
     restart: unless-stopped
     env_file:
@@ -12,9 +12,8 @@ services:
       POSTGRES_USER:     ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
+      # Starts empty; the api applies db/migrations/ on boot (docs/adr/0001-plain-sql-migrations.md).
       - postgres_data:/var/lib/postgresql/data
-      # Single schema bootstrap. Runs only when postgres_data is first created.
-      - ./db/init:/docker-entrypoint-initdb.d:ro
     ports:
       - "5433:5432"
     healthcheck:
@@ -23,21 +22,9 @@ services:
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   ml:
     build:
       context: ./apps/ml
-      args:
-        # CPU-only torch by default. For a GPU host: TORCH_VARIANT=cuda docker compose build ml
-        TORCH_VARIANT: ${TORCH_VARIANT:-cpu}
     restart: unless-stopped
     env_file:
       - .env
@@ -50,11 +37,8 @@ services:
       - "8001:8000"
     volumes:
       - ./models:/app/models
-      - ./data:/data
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()\""]
@@ -72,12 +56,8 @@ services:
       - .env
     ports:
       - "3001:3001"
-    volumes:
-      - ./models:/app/models   # needed for /model-metrics and /training-log
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
 
   web:

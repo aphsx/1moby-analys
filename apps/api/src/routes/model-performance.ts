@@ -1,9 +1,21 @@
 /**
- * [NEW] ML v2 model performance API — docs/ML-V2-DASHBOARD-SPEC.md §2.4/§7.
+ * ML v2 model performance API.
  * Champion (alias='production') per model type + holdout/backtest evaluations
- * and baselines from ml_model_evaluations. Contract: apps/web/src/lib/mlApi.ts.
+ * and baselines from ml_model_evaluations. Contract: apps/web/src/lib/ml-api.ts.
  */
-import Elysia from "elysia";
+import {
+  type CandidateResult,
+  EVALUATION_TYPE,
+  MODEL_ALIAS,
+  MODEL_TYPES,
+  MODEL_VERSION_STATUS,
+  type ModelPerfEntry,
+  type ModelPerfRealized,
+  type ModelType,
+  type ModelVersionSummary,
+  type SplitMetrics,
+} from "@moby/types";
+import Elysia, { t } from "elysia";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../db/client";
 import {
@@ -13,55 +25,31 @@ import {
   mlPredictionRuns,
   mlTrainingRuns,
 } from "../db/schema";
-import { requireUser } from "../lib/auth-middleware";
-import { requireFoundForRead } from "../lib/access-control";
-import {
-  DEFAULT_RISK_THRESHOLDS,
-  type CandidateResult,
-  type ModelPerfEntry,
-  type ModelPerfRealized,
-  type ModelVersionSummary,
-  type SplitMetrics,
-} from "../lib/ml-contract";
-import { triggerMlJob } from "../lib/ml-internal";
+import { requireUser } from "../lib/http/auth-middleware";
+import { badRequest, conflict, HttpError, notFound } from "../lib/http/errors";
+import { DEFAULT_RISK_THRESHOLDS } from "../lib/ml-contract";
+import { mlErrorToHttp, triggerMlJob } from "../lib/ml/ml-internal";
+import { assertNotUsedByPredictions, predictionRunsUsingVersion } from "../lib/ml/model-registry";
 
-const MODEL_TYPES = ["churn", "clv", "credit"] as const;
-type ModelType = (typeof MODEL_TYPES)[number];
 
-// Primary headline metric per model type, read from a version's test metrics.
+// Primary headline metric per model type matching Colab winning models.
 const PRIMARY_METRIC: Record<ModelType, { key: string; name: string }> = {
   churn: { key: "pr_auc", name: "PR-AUC" },
-  clv: { key: "clv_composite", name: "CLV composite" },
-  credit: { key: "coverage_p10_p90", name: "Coverage p10–p90" },
+  clv: { key: "spearman_payers", name: "Spearman (ผู้จ่ายเงิน)" },
+  credit: { key: "coverage_p10_p90_30d", name: "กรอบคาดการณ์ [p10–p90]" },
 };
 
-/** Credit coverage baselines are point-forecast rules — promotion floor is 75%. */
-const CREDIT_COVERAGE_BASELINE = 0.75;
+/** Credit coverage target floor matching Colab 03 is 80%. */
+const CREDIT_COVERAGE_BASELINE = 0.80;
 
 function isModelType(value: string): value is ModelType {
   return (MODEL_TYPES as readonly string[]).includes(value);
 }
 
-const LIFECYCLE_ENTRY: ModelPerfEntry = {
-  model_type: "lifecycle",
-  method: "Rule-based classification",
-  algorithm: "Deterministic rules (features.py)",
-  version: null,
-  trained_at: null,
-  cutoff_date: null,
-  dataset_rows: null,
-  feature_set: null,
-  primary_metric: { name: "Rule coverage", value: "100%" },
-  splits: [],
-  baselines: [],
-  notes: "ไม่ใช่โมเดล ML — กติกาแบ่ง Ghost / Churned / Active Free / Active Paid จากข้อมูลจริง",
-};
-
 interface SelectionEntry {
   candidate?: string;
   cv_pr_auc?: number;
   test_pr_auc?: number;
-  test_clv_composite?: number;
   test_coverage_p10_p90?: number;
   gate_passed?: boolean;
   reason?: string;
@@ -83,7 +71,6 @@ interface ModelCard {
   // Candidate competition snapshots (present per model type that runs one).
   candidate_competition_cv_pr_auc?: Record<string, number>;
   candidate_competition_val_spearman?: Record<string, number>;
-  candidate_competition_val_composite?: Record<string, number>;
   component_metrics?: Record<string, number>;
   candidate_selection?: SelectionEntry[];
 }
@@ -91,7 +78,7 @@ interface ModelCard {
 /** Test holdout score from the training run's candidate_selection log. */
 function selectionTestScore(entry: SelectionEntry | undefined): number | null {
   if (!entry) return null;
-  for (const key of ["test_pr_auc", "test_clv_composite", "test_coverage_p10_p90"] as const) {
+  for (const key of ["test_pr_auc", "test_coverage_p10_p90"] as const) {
     const value = entry[key];
     if (typeof value === "number" && Number.isFinite(value)) return value;
   }
@@ -101,11 +88,10 @@ function selectionTestScore(entry: SelectionEntry | undefined): number | null {
 /** Rebuild the candidate competition (ranked, champion-flagged) from a card. */
 function buildCompetition(card: ModelCard): CandidateResult[] | undefined {
   const churn = card.candidate_competition_cv_pr_auc;
-  const clv =
-    card.candidate_competition_val_composite ?? card.candidate_competition_val_spearman;
+  const clv = card.candidate_competition_val_spearman;
   const scores = churn ?? clv;
   if (!scores || Object.keys(scores).length === 0) return undefined;
-  const cvMetric = churn ? "CV PR-AUC" : clv === card.candidate_competition_val_composite ? "Val composite" : "Val Spearman";
+  const cvMetric = churn ? "CV PR-AUC" : "Val Spearman";
 
   const selection = new Map<string, SelectionEntry>();
   for (const entry of card.candidate_selection ?? []) {
@@ -173,7 +159,7 @@ async function fetchLatestRealized(
     .where(
       and(
         eq(mlModelEvaluations.modelVersionId, versionId),
-        eq(mlModelEvaluations.evaluationType, "production_holdout"),
+        eq(mlModelEvaluations.evaluationType, EVALUATION_TYPE.PRODUCTION_HOLDOUT),
         eq(mlModelEvaluations.modelType, modelType)
       )
     )
@@ -205,7 +191,7 @@ async function buildEntry(modelType: (typeof MODEL_TYPES)[number]): Promise<Mode
     })
     .from(mlModelAliases)
     .innerJoin(mlModelVersions, eq(mlModelAliases.modelVersionId, mlModelVersions.id))
-    .where(and(eq(mlModelAliases.alias, "production"), eq(mlModelAliases.modelType, modelType)))
+    .where(and(eq(mlModelAliases.alias, MODEL_ALIAS.PRODUCTION), eq(mlModelAliases.modelType, modelType)))
     .limit(1);
   if (!champion) return null;
 
@@ -216,10 +202,10 @@ async function buildEntry(modelType: (typeof MODEL_TYPES)[number]): Promise<Mode
     .where(eq(mlModelEvaluations.modelVersionId, champion.id));
 
   const holdout = evaluations.filter(
-    (row) => row.baselineName === null && row.evaluationType === "holdout"
+    (row) => row.baselineName === null && row.evaluationType === EVALUATION_TYPE.HOLDOUT
   );
   const backtests = evaluations.filter(
-    (row) => row.baselineName === null && row.evaluationType === "backtest"
+    (row) => row.baselineName === null && row.evaluationType === EVALUATION_TYPE.BACKTEST
   );
 
   const splits: SplitMetrics[] = [];
@@ -235,14 +221,36 @@ async function buildEntry(modelType: (typeof MODEL_TYPES)[number]): Promise<Mode
     .filter((row) => row.baselineName !== null && row.datasetSplit === "test")
     .map((row) => ({ name: row.baselineName as string, metrics: asMetrics(row.metricsJson) }));
 
+  let primaryName = card.primary_metric?.name;
+  let primaryValue = card.primary_metric?.value;
   let primaryBaseline = card.primary_metric?.baseline;
   let primaryBaselineName = card.primary_metric?.baseline_name;
-  if (
-    modelType === "credit" &&
-    (primaryBaseline === undefined || primaryBaseline === 0)
-  ) {
-    primaryBaseline = CREDIT_COVERAGE_BASELINE;
-    primaryBaselineName = "target_75pct";
+
+  const testRow = holdout.find((r) => r.datasetSplit === "test");
+  const testMetrics = testRow ? asMetrics(testRow.metricsJson) : {};
+
+  // Colab alignment: Map legacy synthetic metric names to clean Colab evaluations
+  if (modelType === "clv") {
+    if (!primaryName || primaryName === "CLV composite") {
+      primaryName = PRIMARY_METRIC.clv.name;
+      primaryValue = testMetrics["spearman_payers"] ?? testMetrics["spearman"] ?? primaryValue ?? "";
+      primaryBaseline = 0.60;
+      primaryBaselineName = "target_60pct";
+    }
+  } else if (modelType === "credit") {
+    if (!primaryName || primaryName === "Coverage p10–p90") {
+      primaryName = PRIMARY_METRIC.credit.name;
+      primaryValue = testMetrics["coverage_p10_p90_30d"] ?? testMetrics["coverage_p10_p90"] ?? primaryValue ?? "";
+      primaryBaseline = CREDIT_COVERAGE_BASELINE;
+      primaryBaselineName = "target_80pct";
+    }
+  } else if (modelType === "churn") {
+    if (!primaryName) {
+      primaryName = PRIMARY_METRIC.churn.name;
+      primaryValue = testMetrics["pr_auc"] ?? primaryValue ?? "";
+      primaryBaseline = 0.70;
+      primaryBaselineName = "target_70pct";
+    }
   }
 
   const entry: ModelPerfEntry = {
@@ -255,8 +263,8 @@ async function buildEntry(modelType: (typeof MODEL_TYPES)[number]): Promise<Mode
     dataset_rows: card.dataset_rows ?? null,
     feature_set: card.feature_set ?? null,
     primary_metric: {
-      name: card.primary_metric?.name ?? PRIMARY_METRIC[modelType].name,
-      value: card.primary_metric?.value ?? "",
+      name: primaryName ?? PRIMARY_METRIC[modelType].name,
+      value: primaryValue ?? "",
       ...(primaryBaseline !== undefined ? { baseline: primaryBaseline } : {}),
       ...(primaryBaselineName !== undefined ? { baseline_name: primaryBaselineName } : {}),
     },
@@ -275,7 +283,6 @@ async function buildEntry(modelType: (typeof MODEL_TYPES)[number]): Promise<Mode
 
   if (modelType === "churn") {
     entry.thresholds = card.thresholds ?? { ...DEFAULT_RISK_THRESHOLDS };
-    const testRow = holdout.find((r) => r.datasetSplit === "test");
     if (testRow) {
       const calibration = testRow.calibrationJson as ModelPerfEntry["calibration"] | null;
       const confusion = testRow.confusionMatrixJson as ModelPerfEntry["confusion"] | null;
@@ -295,60 +302,10 @@ interface VersionCard {
   algorithm?: string;
 }
 
-/** Prediction runs that served this version (by version string or override id). */
-async function findReferencingPredictionRuns(
-  modelType: ModelType,
-  version: string,
-  versionId: string
-): Promise<{ id: string; name: string }[]> {
-  return db
-    .select({ id: mlPredictionRuns.id, name: mlPredictionRuns.name })
-    .from(mlPredictionRuns)
-    .where(
-      sql`(
-        ${mlPredictionRuns.modelVersionsJson} ->> ${modelType} = ${version}
-        OR ${mlPredictionRuns.modelOverridesJson} ->> ${modelType} = ${versionId}
-      )`
-    )
-    .orderBy(desc(mlPredictionRuns.createdAt))
-    .limit(5);
-}
-
-const modelActivateRoutes = new Elysia()
-  .use(requireUser)
-  // Manually pin a version to production. Reuses the ML service's promotion
-  // transaction (action='manual_override') so the registry stays consistent.
-  .post("/:modelType/activate", async ({ params, body, userId, set }) => {
-    if (!isModelType(params.modelType)) {
-      set.status = 400;
-      return { message: "Unknown model type" };
-    }
-    const { modelVersionId, reason } = (body ?? {}) as {
-      modelVersionId?: string;
-      reason?: string;
-    };
-    if (!modelVersionId) {
-      set.status = 400;
-      return { message: "modelVersionId is required" };
-    }
-    try {
-      await triggerMlJob("/internal/model-activate", {
-        model_type: params.modelType,
-        model_version_id: modelVersionId,
-        reason,
-        created_by: userId ?? null,
-      });
-    } catch (error) {
-      set.status = 502;
-      return { message: error instanceof Error ? error.message : "Activation failed" };
-    }
-    return { ok: true };
-  });
-
 export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" })
   .use(requireUser)
   .get("/", async (): Promise<ModelPerfEntry[]> => {
-    const entries: ModelPerfEntry[] = [LIFECYCLE_ENTRY];
+    const entries: ModelPerfEntry[] = [];
     for (const modelType of MODEL_TYPES) {
       const entry = await buildEntry(modelType);
       if (entry) entries.push(entry);
@@ -356,19 +313,14 @@ export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" 
     return entries;
   })
   // All trained versions for a model type — fuels the production-override picker.
-  .get("/:modelType/versions", async ({ params, set }): Promise<ModelVersionSummary[]> => {
-    if (!isModelType(params.modelType)) {
-      set.status = 400;
-      return [];
-    }
+  .get("/:modelType/versions", async ({ params }): Promise<ModelVersionSummary[]> => {
+    if (!isModelType(params.modelType)) throw badRequest("Unknown model type");
     const primary = PRIMARY_METRIC[params.modelType];
     const rows = await db
       .select({
         id: mlModelVersions.id,
         version: mlModelVersions.version,
         status: mlModelVersions.status,
-        // The production alias is the serving source of truth. Fall back to
-        // is_active for legacy rows created before aliases were repaired.
         isActive: sql<boolean>`CASE
           WHEN ${mlModelAliases.id} IS NOT NULL
             THEN ${mlModelAliases.modelVersionId} = ${mlModelVersions.id}
@@ -385,14 +337,17 @@ export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" 
         mlModelAliases,
         and(
           eq(mlModelAliases.modelType, params.modelType),
-          eq(mlModelAliases.alias, "production")
+          eq(mlModelAliases.alias, MODEL_ALIAS.PRODUCTION)
         )
       )
       .where(eq(mlModelVersions.modelType, params.modelType))
       .orderBy(desc(mlModelVersions.trainedAt));
 
     return rows.map((row) => {
-      const metricValue = asMetrics(row.testMetricsJson)[primary.key];
+      const metrics = asMetrics(row.testMetricsJson);
+      const metricValue =
+        metrics[primary.key] ??
+        (params.modelType === "clv" ? metrics["spearman"] : params.modelType === "credit" ? metrics["coverage_p10_p90"] : metrics["pr_auc"]);
       return {
         id: row.id,
         model_type: params.modelType,
@@ -411,14 +366,12 @@ export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" 
   // Any authenticated user. Blocked while any prediction run still references
   // the version — delete those prediction results first.
   // The ML service also refuses the current production champion.
-  .delete("/:modelType/versions/:id", async ({ params, userId, set }) => {
+  .delete("/:modelType/versions/:id", async ({ params, userId }) => {
     if (!isModelType(params.modelType)) {
-      set.status = 400;
-      return { message: "Unknown model type" };
+      throw badRequest("Unknown model type");
     }
     if (!params.id) {
-      set.status = 400;
-      return { message: "model version id is required" };
+      throw badRequest("model version id is required");
     }
 
     const [version] = await db
@@ -443,32 +396,19 @@ export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" 
       )
       .limit(1);
 
-    const denied = requireFoundForRead(version, set, "Model version not found");
-    if (denied) return denied;
+    if (!version) throw notFound("Model version not found");
 
-    if (version!.isActive || version!.status === "production" || version!.isProductionAlias) {
-      set.status = 409;
-      return {
-        message:
-          "This version is the production champion — switch production to another version before deleting it.",
-      };
+    if (version.isActive || version.status === MODEL_VERSION_STATUS.PRODUCTION || version.isProductionAlias) {
+      throw conflict(
+        "This version is the production champion — switch production to another version before deleting it."
+      );
     }
 
-    const refs = await findReferencingPredictionRuns(
-      params.modelType,
-      version!.version,
-      version!.id
+    assertNotUsedByPredictions(
+      await predictionRunsUsingVersion(params.modelType, version.version, version.id),
+      "เวอร์ชันนี้",
+      "MODEL_IN_USE_BY_PREDICTIONS"
     );
-    if (refs.length > 0) {
-      const names = refs.map((r) => r.name || r.id.slice(0, 8)).join(", ");
-      const more = refs.length === 5 ? "…" : "";
-      set.status = 409;
-      return {
-        message: `ยังมี prediction run ที่ใช้เวอร์ชันนี้: ${names}${more} — ลบผล prediction เหล่านั้นก่อน`,
-        error_code: "model_in_use_by_predictions",
-        prediction_run_ids: refs.map((r) => r.id),
-      };
-    }
 
     try {
       await triggerMlJob("/internal/model-delete", {
@@ -477,12 +417,34 @@ export const modelPerformanceRoutes = new Elysia({ prefix: "/model-performance" 
         created_by: userId ?? null,
       });
     } catch (error) {
-      // The ML service rejects production / in-use versions with HTTP 400 —
-      // surface that as 409 Conflict (a state error), not a 502 gateway error.
-      const upstream = (error as { upstreamStatus?: number }).upstreamStatus;
-      set.status = upstream === 400 ? 409 : 502;
-      return { message: error instanceof Error ? error.message : "Delete failed" };
+      throw mlErrorToHttp(error, "Delete failed");
     }
     return { deleted: true };
   })
-  .use(modelActivateRoutes);
+  // Manually pin a version to production. Reuses the ML service's promotion
+  // transaction (action='manual_override') so the registry stays consistent.
+  .post(
+    "/:modelType/activate",
+    async ({ params, body, userId }) => {
+      if (!isModelType(params.modelType)) {
+        throw badRequest("Unknown model type");
+      }
+      try {
+        await triggerMlJob("/internal/model-activate", {
+          model_type: params.modelType,
+          model_version_id: body.model_version_id,
+          reason: body.reason,
+          created_by: userId,
+        });
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : "Activation failed");
+      }
+      return { ok: true };
+    },
+    {
+      body: t.Object({
+        model_version_id: t.String({ format: "uuid" }),
+        reason: t.Optional(t.String()),
+      }),
+    }
+  );

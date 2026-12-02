@@ -1,34 +1,11 @@
+import { type PredictDataSource, type TrainDataSource } from "@moby/types";
+import { formatDate } from "@/lib/format";
 /**
  * Local helpers for the Prediction Runs page (spec §2.5 + §5).
  * Display-only mapping/formatting — no business logic.
  */
 
-import type { PredictDataSource } from "@/lib/api";
 
-export type PillTone = "ok" | "warn" | "danger" | "info" | "neutral" | "brand" | "violet";
-
-// Run status tone/label live in the shared module (single source for runs + training).
-export { runStatusTone, runStatusLabel } from "@/lib/run-status";
-
-/** Poll cadence while a prediction run is in_progress. */
-export const RUN_POLL_MS = 3000;
-
-// ── predict_data_sources.import_status ──────────────────────────
-
-export function importStatusTone(status: string): PillTone {
-  if (status === "ready") return "brand";
-  if (status === "failed") return "danger";
-  if (status === "importing" || status === "cleaning") return "info";
-  return "neutral";
-}
-
-export function importStatusLabel(status: string): string {
-  if (status === "ready") return "Ready";
-  if (status === "failed") return "Failed";
-  if (status === "cleaning") return "Cleaning";
-  if (status === "importing") return "Importing";
-  return status || "—";
-}
 
 // ── clean_manifest.clean row counts (shape-guarded) ─────────────
 
@@ -38,7 +15,8 @@ export interface CleanCounts {
   usage: number;
 }
 
-export function getCleanCounts(source: PredictDataSource): CleanCounts | null {
+/** Row counts Clean produced for a train or predict Data Source; null when there is no manifest. */
+export function getCleanCounts(source: PredictDataSource | TrainDataSource): CleanCounts | null {
   const manifest: unknown = source.clean_manifest;
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
   const clean = (manifest as Record<string, unknown>).clean;
@@ -56,31 +34,6 @@ export function getCleanCounts(source: PredictDataSource): CleanCounts | null {
 // ── Dates (DD MMM YYYY, Asia/Bangkok — spec §5) ─────────────────
 
 const BKK = "Asia/Bangkok";
-
-const DATE_FMT: Intl.DateTimeFormatOptions = {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  timeZone: BKK,
-};
-
-const DATETIME_FMT: Intl.DateTimeFormatOptions = {
-  ...DATE_FMT,
-  hour: "2-digit",
-  minute: "2-digit",
-};
-
-export function formatDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString("en-GB", DATE_FMT);
-}
-
-export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString("en-GB", DATETIME_FMT);
-}
 
 /** Compact relative time in Thai, e.g. "เพิ่งเริ่ม", "5 นาทีก่อน", "2 ชม. ก่อน", "เมื่อวาน". */
 export function formatRelative(value: string | null | undefined): string {
@@ -108,3 +61,7 @@ export function todayISO(): string {
 export function defaultRunName(sourceName: string): string {
   return `${sourceName} — ${formatDate(todayISO())}`;
 }
+
+/** Text input / select styling shared by the create-run card and the import form. */
+export const FIELD_CLASS =
+  "mt-1.5 h-11 w-full rounded-card border border-border bg-surface px-3.5 text-small text-text shadow-[var(--shadow-1)] outline-none transition-colors focus:border-accent disabled:opacity-50";

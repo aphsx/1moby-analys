@@ -1,8 +1,8 @@
 """Evaluation metrics for the ML v2 training pipeline (TRAINING-PIPELINE §11).
 
 Metric key names are part of the API contract — the Model Performance page
-renders `metrics_json` records directly (see apps/web/src/mocks/ml.ts and
-apps/web/src/features/model-performance/metricInfo.ts). Do not rename keys.
+renders `metrics_json` records directly (see
+apps/web/src/features/model-performance/metric-info.ts). Do not rename keys.
 
 Gold-standard extensions (additive — no existing key is removed):
   log_loss            Binary cross-entropy (threshold-free calibration)
@@ -12,7 +12,6 @@ Gold-standard extensions (additive — no existing key is removed):
   recall_at_top{5,20}pct / lift_at_top{5,20}pct   Additional decile coverage.
 
 Separate statistical functions (not stored in metrics_json):
-  hosmer_lemeshow_test  Chi-squared goodness-of-fit for calibration.
   bootstrap_ci          Percentile bootstrap 95% CI for all churn_metrics keys.
 """
 
@@ -21,13 +20,12 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-import pandas as pd
-from scipy.stats import chi2 as chi2_dist
 from scipy.stats import spearmanr
 from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
     f1_score,
+    fbeta_score,
     log_loss,
     mean_absolute_error,
     precision_score,
@@ -69,6 +67,7 @@ def churn_metrics(
         "pr_auc": float(average_precision_score(y_true, ranking)),
         "roc_auc": float(roc_auc_score(y_true, ranking)) if len(np.unique(y_true)) > 1 else float("nan"),
         "f1": float(f1_score(y_true, y_pred, zero_division=0)),
+        "f2": float(fbeta_score(y_true, y_pred, beta=2.0, zero_division=0)),
         "precision": float(precision_score(y_true, y_pred, zero_division=0)),
         "recall": float(recall_score(y_true, y_pred, zero_division=0)),
         "recall_at_top10pct": recall_at_top_k(y_true, ranking, 0.10),
@@ -155,52 +154,6 @@ def maximum_calibration_error(
             continue
         mce = max(mce, abs(y_true[mask].mean() - y_prob[mask].mean()))
     return float(mce)
-
-
-def hosmer_lemeshow_test(
-    y_true: np.ndarray,
-    y_prob: np.ndarray,
-    n_groups: int = 10,
-) -> dict[str, float]:
-    """Hosmer-Lemeshow chi-squared goodness-of-fit test for calibration.
-
-    Null hypothesis: predicted probabilities match observed event rates.
-
-    Returns:
-        statistic  Chi-squared HL statistic (lower = better fit)
-        p_value    Probability under chi-sq(df=n_groups-2).
-                   p > 0.05 → fail to reject H0 (calibration adequate)
-                   p ≤ 0.05 → reject H0 (significant miscalibration)
-        df         Degrees of freedom (n_groups - 2)
-
-    Caution: with n > 10,000 the test has very high power and rejects even
-    trivially small miscalibrations. Interpret p_value as a continuous
-    diagnostic rather than a binary gate at large sample sizes.
-    """
-    y_true = np.asarray(y_true, dtype=float)
-    y_prob = np.clip(np.asarray(y_prob, dtype=float), 1e-10, 1 - 1e-10)
-
-    order = np.argsort(y_prob)
-    y_true_s = y_true[order]
-    y_prob_s = y_prob[order]
-    groups = np.array_split(np.arange(len(y_true)), n_groups)
-
-    hl_stat = 0.0
-    for idx in groups:
-        if len(idx) == 0:
-            continue
-        n_g = len(idx)
-        o_g = float(y_true_s[idx].sum())
-        e_g = float(y_prob_s[idx].sum())
-        pi_g = e_g / n_g
-        denom = n_g * pi_g * (1.0 - pi_g)
-        if denom < 1e-10:
-            continue
-        hl_stat += (o_g - e_g) ** 2 / denom
-
-    df = n_groups - 2
-    p_value = float(1.0 - chi2_dist.cdf(hl_stat, df))
-    return {"statistic": round(float(hl_stat), 4), "p_value": round(p_value, 4), "df": df}
 
 
 def bootstrap_ci(
@@ -295,55 +248,6 @@ def bootstrap_ci_regression(
                 continue
             if isinstance(v, float) and not np.isnan(v):
                 boot_dist.setdefault(k, []).append(v)
-    lo_pct = alpha / 2 * 100
-    hi_pct = (1.0 - alpha / 2) * 100
-    return {
-        k: {
-            "ci_lower": round(float(np.percentile(vals, lo_pct)), 4),
-            "ci_upper": round(float(np.percentile(vals, hi_pct)), 4),
-            "n_boot_valid": len(vals),
-        }
-        for k, vals in boot_dist.items()
-        if len(vals) >= 10
-    }
-
-
-def bootstrap_ci_credit(
-    y_true_30d: np.ndarray,
-    pred_30d: dict[float, np.ndarray],
-    y_true_90d: np.ndarray,
-    pred_90d: dict[float, np.ndarray],
-    *,
-    n_boot: int = 500,
-    alpha: float = 0.05,
-    seed: int = 42,
-) -> dict[str, dict[str, float]]:
-    """Percentile bootstrap 95% CI for all credit_metrics keys (coverage, pinball, etc.).
-
-    30d and 90d horizons are resampled with the SAME indices per iteration (joint
-    resampling) to preserve the natural per-customer correlation between horizons and
-    obtain accurate — rather than overconfident — CIs.
-    Key excluded: n.
-
-    Returns:
-        {metric: {"ci_lower": float, "ci_upper": float, "n_boot_valid": int}}
-    """
-    y30 = np.asarray(y_true_30d, dtype=float)
-    y90 = np.asarray(y_true_90d, dtype=float)
-    n = len(y30)
-    rng = np.random.default_rng(seed)
-    SKIP = {"n"}
-    boot_dist: dict[str, list[float]] = {}
-    for _ in range(n_boot):
-        idx = rng.integers(0, n, size=n)
-        bt_pred30 = {q: arr[idx] for q, arr in pred_30d.items()}
-        bt_pred90 = {q: arr[idx] for q, arr in pred_90d.items()}
-        m = credit_metrics(y30[idx], bt_pred30, y90[idx], bt_pred90)
-        for k, v in m.items():
-            if k in SKIP:
-                continue
-            if isinstance(v, (int, float)) and not (isinstance(v, float) and np.isnan(v)):
-                boot_dist.setdefault(k, []).append(float(v))
     lo_pct = alpha / 2 * 100
     hi_pct = (1.0 - alpha / 2) * 100
     return {
@@ -472,8 +376,21 @@ def clv_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     revenue_bias_ratio = (
         round(total_predicted / total_actual, 4) if total_actual > 0 else 0.0
     )
+    portfolio_bias_pct = (
+        round(float((total_predicted - total_actual) / total_actual * 100), 2)
+        if total_actual > 0 else 0.0
+    )
+    mask_payers = y_true > 0
+    if int(mask_payers.sum()) > 2:
+        sp_p = spearmanr(y_true[mask_payers], y_pred[mask_payers]).statistic
+        spearman_payers = round(float(0.0 if np.isnan(sp_p) else sp_p), 4)
+    else:
+        spearman_payers = round(float(0.0 if np.isnan(corr) else corr), 4)
+
     return {
         "spearman": round(float(0.0 if np.isnan(corr) else corr), 4),
+        "spearman_payers": spearman_payers,
+        "portfolio_bias_pct": portfolio_bias_pct,
         "mae": round(float(mean_absolute_error(y_true, y_pred)), 2),
         "rmse": round(float(np.sqrt(np.mean((y_true - y_pred) ** 2))), 2),
         "rmsle": round(rmsle(y_true, y_pred), 4),
@@ -500,67 +417,6 @@ def clv_p_pay_metrics(y_true: np.ndarray, p_pay: np.ndarray) -> dict[str, float]
         "p_pay_ece": round(expected_calibration_error(y_true, p_pay), 4),
         "p_pay_brier": round(float(brier_score_loss(y_true, p_pay)), 4),
     }
-
-
-def clv_composite_score(metrics: dict[str, float]) -> float:
-    """Multi-metric CLV quality score (higher is better).
-
-    Combines ranking (Spearman), business capture (top-decile), portfolio
-    calibration (revenue_bias_ratio → 1.0), value-range coverage, and p_pay ECE.
-    Used for promotion instead of Spearman alone.
-    """
-
-    spearman = float(metrics.get("spearman") or 0.0)
-    top10 = float(metrics.get("top_decile_capture") or 0.0)
-    bias = metrics.get("revenue_bias_ratio")
-    if bias is not None and float(bias) > 0:
-        bias_score = max(0.0, 1.0 - min(abs(float(np.log(float(bias)))), 1.0))
-    else:
-        bias_score = 0.0
-    coverage = float(metrics.get("range_coverage") or 0.0)
-    ece = metrics.get("p_pay_ece")
-    pay_score = max(0.0, 1.0 - float(ece)) if ece is not None and not np.isnan(float(ece)) else 0.85
-    return round(
-        0.35 * spearman + 0.25 * top10 + 0.20 * bias_score + 0.10 * coverage + 0.10 * pay_score,
-        4,
-    )
-
-
-def fit_clv_magnitude_calibration(
-    val_preds: np.ndarray,
-    val_actual: np.ndarray,
-    *,
-    min_slope: float = 0.01,
-) -> tuple[float, float]:
-    """Affine OLS magnitude calibration on validation (docs/FINAL-REPORT-FULL-TH.md §2.3).
-
-    Fitted on validation only; test never sees it. An increasing affine map
-    preserves Spearman ranking while correcting systematic scale bias for
-    ``revenue_at_risk``. Falls back to identity when data are insufficient or
-    the slope is non-positive (unstable champion / validation drift).
-  """
-
-    import logging
-
-    from sklearn.linear_model import LinearRegression
-
-    logger = logging.getLogger(__name__)
-    val_preds = np.asarray(val_preds, dtype=float)
-    val_actual = np.asarray(val_actual, dtype=float)
-    finite = np.isfinite(val_preds) & np.isfinite(val_actual)
-    if int(finite.sum()) < 2:
-        return 1.0, 0.0
-    lr = LinearRegression().fit(val_preds[finite].reshape(-1, 1), val_actual[finite])
-    slope = float(lr.coef_[0])
-    intercept = float(lr.intercept_)
-    if slope <= min_slope:
-        logger.warning(
-            "CLV magnitude calibration slope=%.4f <= %.4f; falling back to identity",
-            slope,
-            min_slope,
-        )
-        return 1.0, 0.0
-    return slope, intercept
 
 
 def rmsle(y_true: np.ndarray, y_pred: np.ndarray) -> float:
@@ -635,7 +491,11 @@ def credit_metrics(
 
     coverage_30 = interval_coverage(y_true_30d, pred_30d[0.10], pred_30d[0.90])
     coverage_90 = interval_coverage(y_true_90d, pred_90d[0.10], pred_90d[0.90])
+    sp_30 = spearmanr(y_true_30d, pred_30d[0.50]).statistic if len(y_true_30d) > 2 else 0.0
+    sp_90 = spearmanr(y_true_90d, pred_90d[0.50]).statistic if len(y_true_90d) > 2 else 0.0
     return {
+        "spearman_30d": round(float(0.0 if np.isnan(sp_30) else sp_30), 4),
+        "spearman_90d": round(float(0.0 if np.isnan(sp_90) else sp_90), 4),
         "mae_30d": round(float(mean_absolute_error(y_true_30d, pred_30d[0.50])), 2),
         "smape_30d": round(smape(y_true_30d, pred_30d[0.50]), 4),
         "mae_90d": round(float(mean_absolute_error(y_true_90d, pred_90d[0.50])), 2),

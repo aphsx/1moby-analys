@@ -1,79 +1,75 @@
 "use client";
 /**
- * Run selector (spec §2.0) — binds /, /customers, /customers/[id] to one
- * completed prediction run. Defaults to the latest completed run.
+ * Scope row under the page title (docs/ui/DESIGN.md §6.1): the prediction run that binds /,
+ * /customers and /customers/[id] on the left, the freshness stamp on the right. Defaults to the
+ * latest completed run.
  */
-import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Calendar } from "lucide-react";
 import { Select } from "@/components/select";
-import { useRunStore } from "@/stores/run-store";
-import { fetchPredictionRuns, type PredictionRun } from "@/lib/ml-api";
+import { BUTTON, EmptyState } from "@/components/ui";
+import { formatDate } from "@/lib/format";
+import { useActiveRun } from "@/stores/run-store";
 
-export function useActiveRun() {
-  const { runId, setRunId } = useRunStore();
-  const [runs, setRuns] = useState<PredictionRun[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let alive = true;
-    fetchPredictionRuns()
-      .then((all) => {
-        if (!alive) return;
-        const completed = all.filter((r) => r.status === "completed");
-        setRuns(completed);
-        if (completed.length === 0) {
-          if (runId) setRunId("");
-        } else if (!runId || !completed.some((r) => r.id === runId)) {
-          setRunId(completed[0].id);
+/**
+ * What a run-bound page shows without a run: the run list failed to load (with a retry), or there is
+ * no completed run yet.
+ */
+export function NoRunState() {
+  const { error, reload } = useActiveRun();
+  if (error) {
+    return (
+      <EmptyState
+        title="โหลดรายการรอบทำนายไม่สำเร็จ"
+        hint={error}
+        action={
+          <button type="button" onClick={() => void reload()} className={BUTTON.secondary}>
+            ลองอีกครั้ง
+          </button>
         }
-      })
-      .finally(() => alive && setLoading(false));
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const run = runs.find((r) => r.id === runId) ?? null;
-  return { run, runs, runId: run?.id ?? "", setRunId, loading };
+      />
+    );
+  }
+  return (
+    <EmptyState
+      title="ยังไม่มีผลทำนาย"
+      hint="อัปโหลดข้อมูลแล้วสร้างรอบทำนายแรกได้ที่ “รอบทำนาย”"
+      action={<Link href="/runs" className={BUTTON.primary}>สร้างรอบทำนาย</Link>}
+    />
+  );
 }
 
-export function MockBadge() {
-  return null;
-}
+export function RunScope() {
+  const { run, runs, runId, setRunId, loading, error } = useActiveRun();
 
-export default function RunSelector() {
-  const { run, runs, runId, setRunId, loading } = useActiveRun();
+  if (error) return <p className="text-small text-negative">โหลดรายการรอบทำนายไม่สำเร็จ</p>;
 
   if (!loading && runs.length === 0) {
     return (
-      <Link
-        href="/runs"
-        className="inline-flex h-10 w-full items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-[12px] text-[color:var(--ink-3)] hover:border-[color:var(--moby-200)] sm:h-9 sm:w-auto sm:rounded-lg sm:text-[13px]"
-      >
-        <Calendar size={14} className="text-[color:var(--ink-4)]" />
-        ยังไม่มี prediction run — สร้างที่หน้า Runs
-      </Link>
+      <p className="text-small text-muted">
+        ยังไม่มีผลทำนาย · สร้างรอบทำนายแรกได้ที่{" "}
+        <Link href="/runs" className="text-accent-ink underline underline-offset-2">
+          รอบทำนาย
+        </Link>
+      </p>
     );
   }
 
   return (
-    <div className="flex w-full items-center gap-2 lg:w-auto">
-      <Select
-        value={runId}
-        onChange={setRunId}
-        disabled={loading}
-        size="md"
-        className="w-full min-w-0 lg:min-w-[230px] lg:w-auto"
-        leftIcon={<Calendar size={14} />}
-        placeholder={loading ? "Loading runs…" : "เลือก run"}
-        aria-label="Prediction run"
-        options={runs.map((r) => ({
-          value: r.id,
-          label: `${r.name} · cutoff ${r.cutoff_date}`,
-        }))}
-      />
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <label className="flex min-w-0 items-center gap-2 whitespace-nowrap text-small text-muted">
+        รอบทำนาย
+        <Select
+          value={runId}
+          onChange={setRunId}
+          disabled={loading}
+          size="md"
+          className="min-w-0 sm:min-w-[240px]"
+          placeholder={loading ? "กำลังโหลด…" : "เลือกรอบทำนาย"}
+          aria-label="รอบทำนาย"
+          options={runs.map((r) => ({ value: r.id, label: `${r.name} · ${formatDate(r.cutoff_date)}` }))}
+        />
+      </label>
+      {run ? <p className="num text-small text-muted">ข้อมูลถึง {formatDate(run.cutoff_date)}</p> : null}
     </div>
   );
 }

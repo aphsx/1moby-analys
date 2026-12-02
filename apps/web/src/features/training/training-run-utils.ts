@@ -1,7 +1,4 @@
-import type { TrainingRunResult } from "@/lib/ml-api";
-
-// Run status tone/label live in the shared module (single source for runs + training).
-export { runStatusTone, runStatusLabel } from "@/lib/run-status";
+import { type TrainingRunResult } from "@moby/types";
 
 export const DEFAULT_HORIZON_DAYS = 180;
 
@@ -10,13 +7,6 @@ export const MODEL_TYPE_LABELS: Record<TrainingRunResult["model_type"], string> 
   clv: "CLV",
   credit: "Credit",
 };
-
-/** Fallback cutoff = today minus the default horizon (used until the Gate 3 suggestion loads). */
-export function defaultCutoffDate(): string {
-  const d = new Date();
-  d.setDate(d.getDate() - DEFAULT_HORIZON_DAYS);
-  return d.toISOString().slice(0, 10);
-}
 
 /** 0.712 → "0.712", 0.5700 → "0.57" */
 export function formatMetric(value: number): string {
@@ -32,7 +22,7 @@ export function primaryResultSummary(results: TrainingRunResult[] | null): strin
   if (!results || results.length === 0) return null;
   const primary = results.find((r) => r.model_type === "churn") ?? results[0];
   return `${primary.model_type} ${primary.primary_metric_name} ${formatMetric(primary.primary_metric_value)} ${
-    beatsBaseline(primary) ? "✓" : "✗"
+    beatsBaseline(primary) ? "ดีกว่า baseline" : "ไม่ดีกว่า baseline"
   }`;
 }
 
@@ -41,4 +31,22 @@ export function promotedSummary(results: TrainingRunResult[] | null): string | n
   if (!results || results.length === 0) return null;
   const promoted = results.filter((r) => r.promoted).length;
   return `${promoted}/${results.length} promoted`;
+}
+
+// ── Train Data Sources ──
+
+export function formatFileSize(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function getTimestamp(value?: string | null): number {
+  if (!value) return 0;
+  const timestamp = new Date(value).getTime();
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+export function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }

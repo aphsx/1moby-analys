@@ -8,14 +8,14 @@
  *
  * The audience wants to UNDERSTAND the customer's behaviour, not be told whom
  * to contact — there is intentionally no action/recommendation section
- * (OUTPUT-CONTRACT §5.2 removed the action workflow). Predictions appear only
+ * (there is no action workflow). Predictions appear only
  * as forward-looking context grounded in the observed numbers.
  *
  * Output sections:
  *   ## ภาพรวมพฤติกรรม    — how the customer uses the product, in 2–3 sentences
  *   ## การใช้งาน          — channel mix + monthly volume + trend, citing numbers
  *   ## การชำระเงิน        — payment cadence / amounts / recency, citing numbers
- *   ## แนวโน้มและความเสี่ยง — forward look: churn / p_alive / CLV / credit, with
+ *   ## แนวโน้มและความเสี่ยง — forward look: churn / CLV / credit, with
  *                            the SHAP factors translated to plain language
  *   ## ข้อสังเกต          — only when dataset and model output conflict
  */
@@ -25,7 +25,8 @@ import { complete, type ChatMessage } from "./llm-client";
 import { getLLMConfig, isLLMConfigured } from "./llm-config";
 import { renderGuardrails } from "./safety";
 
-export type CustomerAiExplanationResult = {
+/** The LLM's raw answer; customer-ai-service turns it into a CustomerAiExplanationResult. */
+export type GeneratedExplanation = {
   explanation: string;
   model: string;
 };
@@ -63,7 +64,7 @@ ${renderGuardrails()}
 - [ความถี่การเติมเครดิต, ยอดชำระ, ครั้งล่าสุดก่อน cutoff — อ้างอิงตัวเลขจริงเสมอ]
 
 ## แนวโน้มและความเสี่ยง
-- [churn probability / p_alive / CLV / credit ที่โมเดลให้ พร้อมแปล churn factors เป็นภาษาคน
+- [churn probability / retention probability / CLV / credit ที่โมเดลให้ พร้อมแปล churn factors เป็นภาษาคน
   เช่น "ไม่มีการใช้งาน 75 วัน (ดันความเสี่ยงขึ้น)"]
 
 ## ข้อสังเกต
@@ -150,14 +151,14 @@ CLV value-if-pay range (p10–p90): ${
     ? `฿${ml_output.clv_forecast_interval.p10.toLocaleString()} – ฿${ml_output.clv_forecast_interval.p90.toLocaleString()} (p50 ฿${ml_output.clv_forecast_interval.p50.toLocaleString()})`
     : "N/A"
 }
-P(alive): ${ml_output.p_alive != null ? (ml_output.p_alive * 100).toFixed(1) + "%" : "N/A"}
+Retention probability: ${ml_output.churn_probability != null ? ((1 - ml_output.churn_probability) * 100).toFixed(1) + "%" : "N/A"}
 Churn factors: ${formatChurnFactors(ml_output.churn_factors)}
 </data>`;
 }
 
 export async function generateCustomerAiExplanation(
   context: CustomerAiContext
-): Promise<CustomerAiExplanationResult> {
+): Promise<GeneratedExplanation> {
   if (!isLLMConfigured()) {
     throw new Error("กรุณาตั้งค่า LLM_API_KEY (หรือ OLLAMA_API_KEY) ใน .env ก่อนใช้ Gen AI");
   }

@@ -1,12 +1,33 @@
 "use client";
 
+import { type ModelPerfEntry } from "@moby/types";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { ModelPerfEntry } from "@/lib/ml-api";
+import { formatCount, formatDate } from "@/lib/format";
 import { MetricLabel } from "./metric-help";
+
+const MODEL_TITLE: Record<string, string> = {
+  churn: "01 โอกาสเลิกใช้ (Churn)",
+  clv: "02 คาดจ่าย 6 เดือนข้างหน้า (CLV)",
+  credit: "03 การใช้เครดิตและวันเครดิตหมด (Credit)",
+};
+
+const COLAB_TARGET: Record<string, { target: string; note: string }> = {
+  churn: {
+    target: "ROC-AUC > 0.85 · PR-AUC > 0.70",
+    note: "เกณฑ์ High Risk อิง Max-F2 (เน้นจับคนจะเลิกใช้ให้ครบ)",
+  },
+  clv: {
+    target: "Spearman ผู้จ่ายเงิน > 0.60 · Portfolio Bias < ±10%",
+    note: "Two-Part Hurdle + Portfolio Multiplier กำจัดอคติยอดเงิน",
+  },
+  credit: {
+    target: "กรอบคาดการณ์ [p10–p90] 80–90% · Urgent Top-up F1 > 0.65 · Spearman > 0.75",
+    note: "LightGBM Quantile (60:40 Anchor Blend) + Depletion Runway (ตัด Noise < 10 SMS)",
+  },
+};
 import {
   formatBaselineName,
-  formatDate,
   metricInfo,
   metricInfoByLabel,
   pickSecondaryMetrics,
@@ -26,30 +47,38 @@ export function ModelPerformanceCard({ entry }: { entry: ModelPerfEntry }) {
     : [];
   const primaryValue =
     typeof primary.value === "number" ? primaryInfo.fmt(primary.value) : String(primary.value);
+  const targetInfo = COLAB_TARGET[entry.model_type];
 
   return (
-    <article className="surface lift flex flex-col overflow-visible p-4 sm:p-5">
+    <article className="surface flex flex-col overflow-visible p-4 sm:p-5">
       <header className="flex items-baseline justify-between gap-2">
-        <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[color:var(--ink-2)]">
-          {entry.model_type}
+        <h2 className="text-section font-semibold text-text">
+          {MODEL_TITLE[entry.model_type] ?? entry.model_type}
         </h2>
         {entry.version ? (
-          <span className="truncate text-[11px] text-[color:var(--ink-5)]">{entry.version}</span>
+          <span className="truncate rounded px-1.5 py-0.5 text-micro font-medium bg-raised text-faint">{entry.version}</span>
         ) : null}
       </header>
       {isMl && entry.algorithm ? (
-        <p className="mt-0.5 text-[11px] text-[color:var(--ink-5)]">{entry.algorithm}</p>
+        <p className="mt-1 text-micro text-faint">{entry.algorithm}</p>
       ) : null}
 
-      <section className="mt-4">
-        <div className="flex items-center gap-1 text-[11px] text-[color:var(--ink-5)]">
-          <MetricLabel info={primaryInfo} />
-          <span>· test holdout</span>
+      {targetInfo && (
+        <div className="mt-3 rounded-control border border-border bg-raised/70 px-3 py-2 text-micro">
+          <p className="font-semibold text-text">{targetInfo.target}</p>
+          <p className="mt-0.5 text-faint">{targetInfo.note}</p>
         </div>
-        <p className="num mt-1 text-[32px] font-semibold leading-none tracking-tight">{primaryValue}</p>
+      )}
+
+      <section className="mt-4">
+        <div className="flex items-center gap-1 text-micro text-faint">
+          <MetricLabel info={primaryInfo} />
+          <span>· ชุดทดสอบจริง (Test Set)</span>
+        </div>
+        <p className="num mt-1 text-[32px] font-semibold leading-none ">{primaryValue}</p>
         {isMl && primary.baseline !== undefined && primary.baseline > 0 && (
-          <p className="num mt-1.5 text-[11px] text-[color:var(--ink-5)]">
-            baseline {formatBaselineName(primary.baseline_name ?? "baseline")}{" "}
+          <p className="num mt-1.5 text-micro text-faint">
+            เกณฑ์เป้าหมาย {formatBaselineName(primary.baseline_name ?? "baseline")}{" "}
             {typeof primary.baseline === "number"
               ? primaryInfo.fmt(primary.baseline)
               : primary.baseline}
@@ -58,22 +87,23 @@ export function ModelPerformanceCard({ entry }: { entry: ModelPerfEntry }) {
       </section>
 
       {isMl && entry.splits.length > 0 ? (
-        <section className="mt-4 border-t border-gray-100 pt-4">
+        <section className="mt-4 border-t border-rule pt-4">
           <SplitStrip entry={entry} primaryInfo={primaryInfo} />
         </section>
       ) : null}
 
       {secondary.length > 0 ? (
-        <section className="mt-4 border-t border-gray-100 pt-4">
+        <section className="mt-4 border-t border-rule pt-4">
+          <div className="mb-2 text-micro font-medium text-muted">ตัวชี้วัดความแม่นยำ (Colab Evaluation):</div>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5">
             {secondary.map(({ key, value }) => {
               const info = metricInfo(key);
               return (
                 <div key={key} className="min-w-0 overflow-visible">
-                  <dt className="text-[10.5px] text-[color:var(--ink-5)]">
+                  <dt className="text-micro text-faint">
                     <MetricLabel info={info} />
                   </dt>
-                  <dd className="num text-[14px] font-semibold leading-snug">{info.fmt(value)}</dd>
+                  <dd className="num text-body font-semibold leading-snug">{info.fmt(value)}</dd>
                 </div>
               );
             })}
@@ -81,22 +111,59 @@ export function ModelPerformanceCard({ entry }: { entry: ModelPerfEntry }) {
         </section>
       ) : null}
 
+      {entry.model_type === "churn" && entry.thresholds && (
+        <div className="mt-4 rounded-card border border-border bg-raised/50 p-3 text-micro">
+          <span className="font-semibold text-text">จุดตัดความเสี่ยง (Colab F2 Thresholding):</span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-faint">
+            <span className="font-medium text-negative">High Risk &ge; {(entry.thresholds.high * 100).toFixed(0)}% (เซลล์ติดต่อด่วน)</span>
+            <span>·</span>
+            <span className="text-accent">Medium &ge; {(entry.thresholds.medium * 100).toFixed(0)}%</span>
+            <span>·</span>
+            <span className="text-positive">Low &lt; {(entry.thresholds.medium * 100).toFixed(0)}%</span>
+          </div>
+        </div>
+      )}
+
+      {entry.model_type === "clv" && (
+        <div className="mt-4 rounded-card border border-border bg-raised/50 p-3 text-micro">
+          <span className="font-semibold text-text">กลุ่มมูลค่าลูกค้า (Colab Value Tiers):</span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-faint">
+            <span className="font-medium text-text">Whale &ge; ฿100k</span>
+            <span>·</span>
+            <span>Core ฿10k–100k</span>
+            <span>·</span>
+            <span>Standard ฿1k–10k</span>
+            <span>·</span>
+            <span>Low &lt; ฿1k</span>
+          </div>
+        </div>
+      )}
+
+      {entry.model_type === "credit" && (
+        <div className="mt-4 rounded-card border border-border bg-raised/50 p-3 text-micro">
+          <span className="font-semibold text-text">วันเครดิตหมด (Colab Depletion Runway):</span>
+          <p className="mt-1 text-faint">
+            Runway = เครดิตคงเหลือ &divide; (ยอดใช้รายวันจาก p50) · แจ้งเตือนด่วน &le; 14 วัน
+          </p>
+        </div>
+      )}
+
       {entry.competition && entry.competition.length > 0 ? (
-        <section className="mt-4 border-t border-gray-100 pt-3">
+        <section className="mt-4 border-t border-rule pt-3">
           <CandidateCompetition competition={entry.competition} />
         </section>
       ) : null}
 
       {isMl ? (
-        <section className="mt-4 border-t border-gray-100 pt-3">
+        <section className="mt-4 border-t border-rule pt-3">
           <RealizedStrip entry={entry} primaryInfo={primaryInfo} />
         </section>
       ) : null}
 
-      <footer className="mt-4 border-t border-gray-100 pt-3 text-[10.5px] leading-5 text-[color:var(--ink-5)]">
-        {entry.trained_at ? <p>trained {formatDate(entry.trained_at)}</p> : null}
-        {entry.dataset_rows != null ? <p>{entry.dataset_rows.toLocaleString()} rows</p> : null}
-        {entry.notes ? <p className="mt-1 text-[color:var(--ink-4)]">{entry.notes}</p> : null}
+      <footer className="mt-4 border-t border-rule pt-3 text-micro leading-5 text-faint">
+        {entry.trained_at ? <p>เทรนเมื่อ {formatDate(entry.trained_at)}</p> : null}
+        {entry.dataset_rows != null ? <p>{formatCount(entry.dataset_rows)} แถว</p> : null}
+        {entry.notes ? <p className="mt-1 text-muted">{entry.notes}</p> : null}
       </footer>
     </article>
   );
@@ -114,7 +181,16 @@ function SplitStrip({
 
   const cells = SPLIT_ORDER.map((splitKey) => {
     const split = entry.splits.find((s) => s.split === splitKey);
-    const value = split?.metrics[primaryKey];
+    let value = split?.metrics[primaryKey];
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      if (entry.model_type === "clv") {
+        value = split?.metrics["spearman_payers"] ?? split?.metrics["spearman"];
+      } else if (entry.model_type === "credit") {
+        value = split?.metrics["coverage_p10_p90"];
+      } else if (entry.model_type === "churn") {
+        value = split?.metrics["roc_auc"];
+      }
+    }
     if (typeof value !== "number" || !Number.isFinite(value)) return null;
     return { splitKey, value };
   }).filter(Boolean) as Array<{ splitKey: (typeof SPLIT_ORDER)[number]; value: number }>;
@@ -122,16 +198,16 @@ function SplitStrip({
   if (cells.length === 0) return null;
 
   return (
-    <div className="grid grid-cols-3 gap-1 rounded-lg bg-gray-50/80 p-2">
+    <div className="grid grid-cols-3 gap-1 rounded-lg bg-raised/80 p-2">
       {cells.map(({ splitKey, value }) => (
         <div
           key={splitKey}
           className={`rounded-md px-2 py-1.5 text-center ${
-            splitKey === "test" ? "bg-white shadow-sm ring-1 ring-gray-100" : ""
+            splitKey === "test" ? "bg-surface ring-1 ring-rule" : ""
           }`}
         >
-          <p className="text-[10px] text-[color:var(--ink-5)]">{SPLIT_LABELS[splitKey]}</p>
-          <p className="num mt-0.5 text-[13px] font-semibold">{primaryInfo.fmt(value)}</p>
+          <p className="text-micro text-faint">{SPLIT_LABELS[splitKey]}</p>
+          <p className="num mt-0.5 text-small font-semibold">{primaryInfo.fmt(value)}</p>
         </div>
       ))}
     </div>
@@ -149,8 +225,8 @@ function RealizedStrip({
 
   if (!realized || realized.primary_value == null) {
     return (
-      <p className="text-[11px] text-[color:var(--ink-5)]">
-        <span className="font-medium text-[color:var(--ink-4)]">Realized</span>
+      <p className="text-micro text-faint">
+        <span className="font-medium text-muted">ผลจริง</span>
         {" — "}
         ยังไม่มี (รอ backfill ที่หน้า Runs)
       </p>
@@ -161,15 +237,15 @@ function RealizedStrip({
 
   return (
     <div>
-      <p className="text-[11px] text-[color:var(--ink-5)]">
-        <span className="font-medium text-[color:var(--ink-4)]">Realized</span>
+      <p className="text-micro text-faint">
+        <span className="font-medium text-muted">ผลจริง</span>
         {" · "}
-        <span className="num font-semibold text-[color:var(--ink-2)]">
+        <span className="num font-semibold text-text">
           {primaryInfo.fmt(realized.primary_value)}
         </span>
       </p>
       {(run || realized.cutoff_date) && (
-        <p className="mt-0.5 truncate text-[10.5px] text-[color:var(--ink-5)]">
+        <p className="mt-0.5 truncate text-micro text-faint">
           {[run, realized.cutoff_date, formatDate(realized.measured_at)].filter(Boolean).join(" · ")}
         </p>
       )}
@@ -191,13 +267,13 @@ function CandidateCompetition({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 text-left text-[11px] text-[color:var(--ink-5)]"
+        className="flex w-full items-center gap-1.5 text-left text-micro text-faint"
         aria-expanded={open}
       >
         <ChevronDown
           className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
         />
-        <span className="font-medium text-[color:var(--ink-4)]">Candidates</span>
+        <span className="font-medium text-muted">โมเดลที่แข่งกัน</span>
         {!open && champion ? (
           <span className="truncate">
             · {champion.algorithm}
@@ -212,15 +288,15 @@ function CandidateCompetition({
           {competition.map((c) => (
             <li
               key={c.algorithm}
-              className="flex items-center justify-between gap-2 text-[11px]"
+              className="flex items-center justify-between gap-2 text-micro"
             >
-              <span className="truncate text-[color:var(--ink-3)]">
+              <span className="truncate text-text">
                 {c.algorithm}
                 {c.is_champion ? (
-                  <span className="ml-1.5 text-[10px] font-medium text-emerald-700">prod</span>
+                  <span className="ml-1.5 text-micro font-medium text-positive">prod</span>
                 ) : null}
               </span>
-              <span className="num shrink-0 text-[color:var(--ink-4)]">
+              <span className="num shrink-0 text-muted">
                 {c.cv_score != null ? `CV ${c.cv_score.toFixed(3)}` : ""}
                 {hasTest ? (c.test_score != null ? ` / ${c.test_score.toFixed(3)}` : " / —") : ""}
               </span>

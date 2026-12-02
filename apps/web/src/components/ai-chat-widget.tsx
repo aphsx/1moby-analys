@@ -28,6 +28,7 @@ import {
   RotateCcw, ExternalLink,
 } from "lucide-react";
 import Link from "next/link";
+import { fitTextarea, useScrollToBottom } from "@/components/chat/chat-hooks";
 import { MarkdownLite } from "@/components/chat/markdown-lite";
 import { TypingDots } from "@/components/chat/typing-dots";
 import { formatTime } from "@/lib/format";
@@ -36,7 +37,7 @@ import { useChatStore, type ChatMsg } from "@/stores/chat-store";
 /* ─────────────────────────────────────────────
    Suggested chips  (only shown on first load)
 ───────────────────────────────────────────── */
-const CHIPS = ["ดู churn risk", "ดู CLV", "ดู lifecycle", "Model health"];
+const CHIPS = ["ดูความเสี่ยงเลิกใช้", "ดูมูลค่าลูกค้า", "ดูสถานะลูกค้า", "ดูความแม่นยำโมเดล"];
 
 const PANEL_SIZE =
   "w-[calc(100vw-24px)] h-[min(620px,calc(100dvh-24px))] sm:w-[390px] sm:h-[min(640px,calc(100dvh-48px))]";
@@ -49,36 +50,30 @@ const TEXT_WRAP =
 ───────────────────────────────────────────── */
 function Avatar() {
   return (
-    <div className="w-7 h-7 rounded-full shrink-0 bg-[color:var(--moby-600)]
-      flex items-center justify-center mb-0.5">
-      <Bot size={13} className="text-white" />
+    <div className="mb-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-accent-soft">
+      <Bot size={13} strokeWidth={1.5} className="text-accent" />
     </div>
   );
 }
 
 function MessageRow({ msg }: { msg: ChatMsg }) {
   const isUser = msg.role === "user";
-  const showTimestamp = msg.id !== "init";
   return (
-    <div className={`flex items-end gap-2 min-w-0 ${isUser ? "flex-row-reverse" : ""}`}>
+    <div className={`flex min-w-0 items-end gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
       {!isUser && <Avatar />}
-      <div className={`flex flex-col gap-1 min-w-0 max-w-[82%] ${isUser ? "items-end" : "items-start"}`}>
+      <div className={`flex min-w-0 max-w-[82%] flex-col gap-1 ${isUser ? "items-end" : "items-start"}`}>
         <div
           className={[
-            "max-w-full px-3.5 py-2.5 text-[13px] leading-relaxed",
+            "max-w-full px-3.5 py-2.5 text-small leading-relaxed",
             TEXT_WRAP,
             isUser
-              ? "rounded-2xl rounded-br-none bg-[color:var(--moby-600)] text-white"
-              : "rounded-2xl rounded-bl-none bg-white border border-gray-200 text-[color:var(--ink-2)]",
+              ? "rounded-card bg-primary text-primary-ink"
+              : "rounded-card border border-border bg-surface text-text",
           ].join(" ")}
         >
           <MarkdownLite text={msg.content} />
         </div>
-        {showTimestamp && (
-          <span className="text-[9.5px] text-[color:var(--ink-5)] px-1">
-            {formatTime(msg.ts)}
-          </span>
-        )}
+        <span className="px-1 text-micro text-faint">{formatTime(msg.ts)}</span>
       </div>
     </div>
   );
@@ -87,7 +82,7 @@ function MessageRow({ msg }: { msg: ChatMsg }) {
 /* ═══════════════════════════════════════════════════════════
    AIChatWidget
 ═══════════════════════════════════════════════════════════ */
-export default function AIChatWidget() {
+export function AIChatWidget() {
   const messages = useChatStore((s) => s.messages);
   const streaming = useChatStore((s) => s.streaming);
   const thinkingStep = useChatStore((s) => s.thinkingStep);
@@ -110,11 +105,7 @@ export default function AIChatWidget() {
     if (!config) loadConfig();
   }, [config, loadConfig]);
 
-  /* auto-scroll to bottom */
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, thinkingStep, sending]);
+  useScrollToBottom(scrollRef, [messages, streaming, thinkingStep, sending]);
 
   /* focus on open (badge clears in the store) */
   useEffect(() => {
@@ -123,12 +114,8 @@ export default function AIChatWidget() {
     }
   }, [open]);
 
-  /* auto-resize textarea — cross-browser, no fieldSizing needed */
   const resizeTA = () => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 96) + "px";
+    if (textareaRef.current) fitTextarea(textareaRef.current, 96);
   };
 
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
@@ -160,25 +147,20 @@ export default function AIChatWidget() {
       {/* ══ FAB bubble ═══════════════════════════════════════ */}
       <button
         id="ai-chat-bubble"
-        aria-label="Open Moby AI"
+        aria-label="เปิดผู้ช่วย AI"
         onClick={() => setOpen(!open)}
         className={[
           "fixed bottom-3 right-3 z-50 sm:bottom-6 sm:right-6",
-          "w-14 h-14 rounded-full",
-          "bg-[color:var(--moby-600)]",
-          "text-white",
-          "flex items-center justify-center",
-          "transition-all duration-200",
-          "hover:scale-110 active:scale-95",
-          "hover:bg-[color:var(--moby-800)]",
-          open ? "opacity-0 pointer-events-none scale-90" : "opacity-100",
+          "flex h-12 w-12 items-center justify-center rounded-card",
+          "border border-border bg-surface text-accent",
+          "transition-[transform,background-color] duration-200",
+          "hover:bg-accent-soft active:scale-95",
+          open ? "pointer-events-none scale-90 opacity-0" : "opacity-100",
         ].join(" ")}
       >
-        <Bot size={22} strokeWidth={1.8} />
+        <Bot size={20} strokeWidth={1.5} />
         {unread > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1
-            rounded-full bg-red-500 text-[10px] font-bold text-white
-            flex items-center justify-center leading-none">
+          <span className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--pill-negative-bg)] px-1 text-micro font-medium leading-none text-[var(--pill-negative-ink)]">
             {unread}
           </span>
         )}
@@ -192,57 +174,54 @@ export default function AIChatWidget() {
             • footer    → flex-shrink-0  (never shrinks)
       ════════════════════════════════════════════════════════ */}
       <div
-        aria-label="Moby AI chat panel"
+        aria-label="แชทผู้ช่วย AI"
         className={[
-          "fixed inset-x-3 bottom-3 z-50 sm:inset-x-auto sm:right-6 sm:bottom-6",
+          "fixed inset-x-3 bottom-3 z-50 origin-bottom-right sm:inset-x-auto sm:bottom-6 sm:right-6",
           PANEL_SIZE,
-          "flex flex-col",
-          "rounded-2xl overflow-hidden bg-white",
-          "border border-gray-200",
-          "transition-all duration-200 origin-bottom-right",
+          "flex flex-col overflow-hidden rounded-card border border-border bg-surface shadow-[var(--shadow-float)]",
+          "transition-[transform,opacity] duration-200",
           open
-            ? "opacity-100 scale-100 pointer-events-auto"
-            : "opacity-0 scale-90 pointer-events-none",
+            ? "pointer-events-auto scale-100 opacity-100"
+            : "pointer-events-none scale-90 opacity-0",
         ].join(" ")}
       >
 
         {/* ── HEADER (flex-shrink-0) ─────────────────────── */}
-        <header className="flex-shrink-0 flex items-center gap-3 min-w-0 px-4 py-3 bg-[color:var(--moby-600)]">
-          <div className="flex items-center justify-center shrink-0">
-            <Sparkles size={14} className="text-white" />
+        <header className="flex min-w-0 shrink-0 items-center gap-3 border-b border-border bg-surface px-4 py-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-accent-soft">
+            <Sparkles size={14} strokeWidth={1.5} className="text-accent" />
           </div>
-          <div className="flex-1 min-w-0">
-            <p className="truncate text-[13.5px] font-semibold text-white leading-tight">Moby AI</p>
-            <p className="truncate text-[10.5px] text-white/75 flex items-center gap-1.5 mt-0.5">
-              <span className={`inline-block w-1.5 h-1.5 rounded-full ${config?.configured ? "bg-[#34d399]" : "bg-[#ffa400]"}`} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-small font-semibold leading-tight text-text">ผู้ช่วย AI</p>
+            <p className="mt-0.5 flex items-center gap-1.5 truncate text-micro text-faint">
+              <span className={`inline-block h-1.5 w-1.5 rounded-full ${config?.configured ? "bg-positive" : "bg-warning"}`} />
               {statusLabel}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             <Link
               href="/ai-chat"
               title="เปิดเต็มจอ"
               onClick={() => setOpen(false)}
-              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20
-                flex items-center justify-center text-white/80 hover:text-white transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-raised hover:text-text"
             >
-              <ExternalLink size={12} />
+              <ExternalLink size={12} strokeWidth={1.5} />
             </Link>
             <button
+              type="button"
               onClick={resetChat}
               title="รีเซ็ต"
-              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20
-                flex items-center justify-center text-white/80 hover:text-white transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-raised hover:text-text"
             >
-              <RotateCcw size={12} />
+              <RotateCcw size={12} strokeWidth={1.5} />
             </button>
             <button
+              type="button"
               onClick={() => setOpen(false)}
               title="ปิด"
-              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20
-                flex items-center justify-center text-white/80 hover:text-white transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-control text-muted transition-colors hover:bg-raised hover:text-text"
             >
-              <X size={14} />
+              <X size={14} strokeWidth={1.5} />
             </button>
           </div>
         </header>
@@ -252,57 +231,45 @@ export default function AIChatWidget() {
         ─────────────────────────────────────────────────────── */}
         <div
           ref={scrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-4 space-y-3 bg-white sm:px-4"
+          className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-ground px-3 py-4 sm:px-4"
         >
           {messages.map((msg) => (
             <MessageRow key={msg.id} msg={msg} />
           ))}
 
-          {/* Streaming assistant bubble */}
           {streaming && streaming.content && (
-            <div className="flex items-end gap-2 min-w-0">
+            <div className="flex min-w-0 items-end gap-2">
               <Avatar />
               <div className={[
-                "max-w-[82%] px-3.5 py-2.5 text-[13px] leading-relaxed",
+                "max-w-[82%] border border-border bg-surface px-3.5 py-2.5 text-small leading-relaxed text-text",
                 TEXT_WRAP,
-                "rounded-2xl rounded-bl-none bg-white border border-gray-200 text-[color:var(--ink-2)]",
+                "rounded-card",
               ].join(" ")}>
                 <MarkdownLite text={streaming.content} />
               </div>
             </div>
           )}
 
-          {/* Thinking / typing indicator */}
           {sending && !streaming?.content && (
             <div className="flex items-end gap-2">
               <Avatar />
-              <div className="max-w-[82%] bg-white border border-gray-200 rounded-2xl rounded-bl-none
-                px-4 py-3 flex items-center gap-2">
-                {thinkingStep && <span className="text-[11.5px] text-[color:var(--ink-4)]">{thinkingStep.message}</span>}
+              <div className="flex max-w-[82%] items-center gap-2 rounded-card border border-border bg-surface px-4 py-3">
+                {thinkingStep && <span className="text-micro text-muted">{thinkingStep.message}</span>}
                 <TypingDots />
               </div>
             </div>
           )}
         </div>
 
-        {/* ── FOOTER (flex-shrink-0) ─────────────────────────
-            flex-col: chips stack above composer
-        ──────────────────────────────────────────────────── */}
-        <footer className="flex-shrink-0 flex flex-col border-t border-gray-200 bg-white">
-
-          {/* Suggestion chips */}
+        <footer className="flex shrink-0 flex-col border-t border-border bg-surface">
           {firstLoad && (
-            <div className="flex gap-2 px-3 pt-2.5 overflow-x-auto
-              [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {CHIPS.map(chip => (
+            <div className="flex gap-2 overflow-x-auto px-3 pt-2.5">
+              {CHIPS.map((chip) => (
                 <button
                   key={chip}
+                  type="button"
                   onClick={() => send(chip)}
-                  className="shrink-0 px-2.5 py-1.5 rounded-full
-                    border border-[color:var(--moby-100)]
-                    bg-white text-[color:var(--moby-600)]
-                    text-[11px] font-medium whitespace-nowrap
-                    hover:border-[color:var(--moby-200)] transition-colors"
+                  className="shrink-0 whitespace-nowrap rounded-control border border-border bg-surface px-2.5 py-1.5 text-micro text-text transition-colors hover:bg-raised"
                 >
                   {chip}
                 </button>
@@ -310,11 +277,8 @@ export default function AIChatWidget() {
             </div>
           )}
 
-          {/* Composer row */}
           <div className="flex items-end gap-2 px-3 py-3">
-            <div className="flex-1 min-w-0 flex items-end gap-2
-              bg-white border border-gray-200 focus-within:border-[color:var(--moby-200)]
-              rounded-xl px-3 py-2">
+            <div className="flex min-w-0 flex-1 items-end rounded-control border border-control bg-surface px-3 py-2 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent">
               <textarea
                 ref={textareaRef}
                 id="ai-chat-input"
@@ -322,39 +286,33 @@ export default function AIChatWidget() {
                 value={input}
                 onChange={handleChange}
                 onKeyDown={onKey}
-                placeholder="ถาม Moby AI"
-                className="flex-1 resize-none bg-transparent
-                  text-[13px] text-[color:var(--ink-2)]
-                  placeholder:text-[color:var(--ink-5)]
-                  outline-none focus:outline-none focus:ring-0 focus-visible:outline-none leading-[1.5]
-                  min-h-[20px] max-h-[96px]
-                  whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                placeholder="ถามผู้ช่วย AI"
+                className="max-h-[96px] min-h-[20px] flex-1 resize-none bg-transparent text-small leading-[1.5] text-text outline-none placeholder:text-faint [overflow-wrap:anywhere] whitespace-pre-wrap break-words"
                 style={{ overflowY: "auto" }}
               />
             </div>
 
             <button
               id="ai-chat-send"
+              type="button"
+              aria-label="ส่งข้อความ"
               onClick={() => send()}
               disabled={!input.trim() || sending}
               className={[
-                "shrink-0 w-9 h-9 rounded-xl flex items-center justify-center",
-                "transition-all duration-150",
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-control transition-colors",
                 input.trim() && !sending
-                  ? "bg-[color:var(--moby-600)] text-white hover:bg-[color:var(--moby-800)] active:scale-95"
-                  : "bg-gray-200 text-[color:var(--ink-5)] cursor-not-allowed",
+                  ? "bg-primary text-primary-ink hover:opacity-90"
+                  : "cursor-not-allowed bg-raised text-faint",
               ].join(" ")}
             >
-              <Send size={14} strokeWidth={2} />
+              <Send size={14} strokeWidth={1.5} />
             </button>
           </div>
 
-          {/* Disclaimer */}
-          <p className="text-[9.5px] text-[color:var(--ink-6)] text-center pb-2 px-4 leading-tight">
-            Chat API connected · no mock prediction data ·{" "}
+          <p className="px-4 pb-2 text-center text-micro leading-tight text-faint">
             <Link
               href="/ai-chat"
-              className="text-[color:var(--moby-500)] hover:underline"
+              className="text-accent-ink underline-offset-2 hover:underline"
               onClick={() => setOpen(false)}
             >
               เปิดเต็มจอ
